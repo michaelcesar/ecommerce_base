@@ -1,0 +1,11 @@
+/**
+ * globals.css — Ponto de entrada de estilos da aplicação.
+ *
+ * Compõe as três camadas do design system na ordem correta: o framework
+ * (Tailwind) primeiro, depois os primitivos, os semânticos (com `@theme`) e a
+ * base global. É o único CSS importado pelo layout raiz.
+ */
+@import 'tailwindcss';
+@import '../styles/tokens.css';
+@import '../styles/theme.css';
+@import '../styles/global.css';

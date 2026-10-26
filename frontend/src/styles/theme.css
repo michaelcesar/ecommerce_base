@@ -1,0 +1,95 @@
+/**
+ * theme.css — Camada semântica do design system.
+ *
+ * Mapeia os tokens primitivos (de `tokens.css`) para tokens semânticos de
+ * intenção de uso (`--color-background`, `--color-surface` etc.). O bloco
+ * `@theme inline` expõe esses tokens semânticos ao Tailwind, de modo que
+ * utilitários como `bg-background` ou `text-muted-foreground` resolvam para as
+ * variáveis em tempo de execução. Há um tema único (claro, padrão da marca);
+ * a diretiva `@import "tailwindcss"` vive no ponto de entrada `globals.css`.
+ */
+/* --- Tokens semânticos: tema único (vitrine + CMS) ------------------------- */
+:root {
+  --color-background: var(--app-white);
+  --color-foreground: var(--app-black-950);
+  --color-paper: var(--app-paper);
+  --color-surface: var(--app-gray-25);
+  --color-surface-foreground: var(--app-black-900);
+  --color-muted: var(--app-gray-100);
+  --color-muted-foreground: var(--app-gray-500);
+  --color-border: var(--app-gray-200);
+  --color-input: var(--app-gray-200);
+  --color-primary: var(--app-black-950);
+  --color-primary-foreground: var(--app-white);
+  --color-accent: var(--app-gray-800);
+  --color-accent-foreground: var(--app-white);
+  --color-ring: var(--app-black-950);
+  --color-destructive: #e0483d;
+  --color-destructive-foreground: var(--app-white);
+
+  /* Radius base — shadcn usa calc(var(--radius) - Npx) para derivar variantes */
+  --radius: 0.25rem;
+
+  /* Cores dos gráficos (recharts / shadcn charts) */
+  --color-chart-1: #0ea5e9;
+  --color-chart-2: #22c55e;
+  --color-chart-3: #f59e0b;
+  --color-chart-4: #8b5cf6;
+  --color-chart-5: #ec4899;
+}
+
+/* --- Exposição ao Tailwind ------------------------------------------------- */
+@theme inline {
+  --color-background: var(--color-background);
+  --color-foreground: var(--color-foreground);
+  --color-paper: var(--color-paper);
+  --color-surface: var(--color-surface);
+  --color-surface-foreground: var(--color-surface-foreground);
+  --color-muted: var(--color-muted);
+  --color-muted-foreground: var(--color-muted-foreground);
+  --color-border: var(--color-border);
+  --color-input: var(--color-input);
+  --color-primary: var(--color-primary);
+  --color-primary-foreground: var(--color-primary-foreground);
+  --color-accent: var(--color-accent);
+  --color-accent-foreground: var(--color-accent-foreground);
+  --color-ring: var(--color-ring);
+
+  --font-sans: var(--app-font-sans);
+  --font-display: var(--app-font-display);
+  --font-mono: var(--app-font-mono);
+
+  --text-xs: var(--app-text-xs);
+  --text-sm: var(--app-text-sm);
+  --text-base: var(--app-text-base);
+  --text-lg: var(--app-text-lg);
+  --text-xl: var(--app-text-xl);
+  --text-2xl: var(--app-text-2xl);
+  --text-3xl: var(--app-text-3xl);
+  --text-4xl: var(--app-text-4xl);
+  --text-5xl: var(--app-text-5xl);
+  --text-6xl: var(--app-text-6xl);
+
+  --radius-sm: var(--app-radius-sm);
+  --radius-md: var(--app-radius-md);
+  --radius-lg: var(--app-radius-lg);
+  --radius-xl: var(--app-radius-xl);
+
+  --shadow-sm: var(--app-shadow-sm);
+  --shadow-md: var(--app-shadow-md);
+  --shadow-lg: var(--app-shadow-lg);
+
+  --ease-premium: var(--app-ease-premium);
+  --ease-out-soft: var(--app-ease-out-soft);
+
+  --container-max: var(--app-container-max);
+
+  --color-destructive: var(--color-destructive);
+  --color-destructive-foreground: var(--color-destructive-foreground);
+
+  --color-chart-1: var(--color-chart-1);
+  --color-chart-2: var(--color-chart-2);
+  --color-chart-3: var(--color-chart-3);
+  --color-chart-4: var(--color-chart-4);
+  --color-chart-5: var(--color-chart-5);
+}

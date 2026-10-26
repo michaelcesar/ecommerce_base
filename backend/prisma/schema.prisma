@@ -1,0 +1,804 @@
+// =============================================================================
+// Modelagem de dados da aplicação de e-commerce — single-tenant.
+//
+// Convenções:
+//   - Identificadores: uuid() com tipo nativo @db.Uuid no PostgreSQL.
+//   - Nomes físicos em snake_case via @map/@@map; o domínio usa camelCase.
+// =============================================================================
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// -----------------------------------------------------------------------------
+// Enums
+// -----------------------------------------------------------------------------
+
+enum UserRole {
+  ADMIN
+  EDITOR
+  CUSTOMER
+}
+
+enum ProductStatus {
+  DRAFT
+  ACTIVE
+  ARCHIVED
+}
+
+enum OrderStatus {
+  PENDING_WHATSAPP
+  CONFIRMED
+  PROCESSING
+  SHIPPED
+  DELIVERED
+  CANCELLED
+}
+
+enum CouponType {
+  PERCENT
+  FIXED
+}
+
+enum CouponStatus {
+  ACTIVE
+  ARCHIVED
+}
+
+enum ReviewStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+/// Origem de uma movimentação de estoque registrada na auditoria.
+///
+/// - `ADJUSTMENT_IN` / `ADJUSTMENT_OUT`: ajuste manual por um admin (compra de
+///   matéria, perda, troca). Vem acompanhado de `reason` e `authorId`.
+/// - `ORDER_*`: registrado pelo `OrdersService.moveStock` em transições de
+///   posse do pedido (reserva, liberação, baixa física e devolução).
+enum StockMovementKind {
+  ADJUSTMENT_IN
+  ADJUSTMENT_OUT
+  ORDER_RESERVED
+  ORDER_RELEASED
+  ORDER_DEDUCTED
+  ORDER_RETURNED
+}
+
+// -----------------------------------------------------------------------------
+// Identidade e acesso
+// -----------------------------------------------------------------------------
+
+model User {
+  id           String    @id @default(uuid()) @db.Uuid
+  name         String
+  email        String    @unique
+  emailVerifiedAt DateTime? @map("email_verified_at")
+  /// URL pública da foto de perfil (storage MinIO). Nulo = sem foto.
+  avatarUrl    String?   @map("avatar_url")
+  passwordHash String    @map("password_hash")
+  role         UserRole  @default(EDITOR)
+  isActive     Boolean   @default(true) @map("is_active")
+  /// Tags livres aplicadas pelo CMS (ex.: "VIP", "atacado"). Apenas para
+  /// segmentação interna; nunca exibido na vitrine.
+  tags         String[]  @default([])
+  /// Segredo TOTP do 2FA. Nulo = 2FA desativado. Quando preenchido +
+  /// `twoFactorEnabled = true`, o login exige o código de 6 dígitos.
+  twoFactorSecret  String?  @map("two_factor_secret")
+  twoFactorEnabled Boolean  @default(false) @map("two_factor_enabled")
+
+  refreshTokens     RefreshToken[]
+  orders            Order[]
+  wishlist          WishlistItem[]
+  reviews           Review[]
+  notes             CustomerNote[]      @relation("CustomerNotes")
+  authoredNotes     CustomerNote[]      @relation("NoteAuthor")
+  stockMovements    StockMovement[]     @relation("StockMovementAuthor")
+  addresses         Address[]
+  passwordResets    PasswordResetToken[]
+  trackingEvents    OrderTrackingEvent[] @relation("TrackingEventAuthor")
+  auditLogs         AuditLog[]
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@map("users")
+}
+
+model RefreshToken {
+  id        String    @id @default(uuid()) @db.Uuid
+  tokenHash String    @map("token_hash")
+  userId    String    @map("user_id") @db.Uuid
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt DateTime  @map("expires_at")
+  revokedAt DateTime? @map("revoked_at")
+  createdAt DateTime  @default(now()) @map("created_at")
+
+  @@index([userId])
+  @@map("refresh_tokens")
+}
+
+// -----------------------------------------------------------------------------
+// Catálogo
+// -----------------------------------------------------------------------------
+
+model Category {
+  id          String  @id @default(uuid()) @db.Uuid
+  name        String
+  slug        String
+  description String?
+  /// Banner vertical da categoria (proporção ~4:5), exibido na vitrine.
+  bannerUrl   String? @map("banner_url")
+
+  products Product[]
+  kits     Kit[]
+  navItems NavItem[]
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@unique([slug])
+  @@map("categories")
+}
+
+model Collection {
+  id          String  @id @default(uuid()) @db.Uuid
+  name        String
+  slug        String
+  description String?
+  bannerUrl   String? @map("banner_url")
+  isFeatured  Boolean @default(false) @map("is_featured")
+
+  products          Product[]
+  navItems          NavItem[]  @relation("NavItemCollection")
+  navFeatured1Items NavItem[]  @relation("NavFeatured1")
+  navFeatured2Items NavItem[]  @relation("NavFeatured2")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@unique([slug])
+  @@map("collections")
+}
+
+/// Item de menu de navegação da vitrine, gerenciável pelo CMS.
+model NavItem {
+  id       String  @id @default(uuid()) @db.Uuid
+  label    String
+  /// URL personalizada; se nulo, o href é derivado da categoria/coleção vinculada.
+  href     String?
+  position Int     @default(0)
+
+  /// Item pai (nulo = item de topo; não nulo = subitem).
+  parentId String?   @db.Uuid @map("parent_id")
+  parent   NavItem?  @relation("NavTree", fields: [parentId], references: [id], onDelete: Cascade)
+  children NavItem[] @relation("NavTree")
+
+  /// Categoria vinculada — subitem leva a /categoria/:slug.
+  categoryId String?   @db.Uuid @map("category_id")
+  category   Category? @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+
+  /// Coleção vinculada — subitem leva a /colecoes/:slug.
+  collectionId String?     @db.Uuid @map("collection_id")
+  collection   Collection? @relation("NavItemCollection", fields: [collectionId], references: [id], onDelete: SetNull)
+
+  /// Primeira coleção em destaque (card no mega menu).
+  featuredCollection1Id String?     @db.Uuid @map("featured_collection_1_id")
+  featuredCollection1   Collection? @relation("NavFeatured1", fields: [featuredCollection1Id], references: [id], onDelete: SetNull)
+
+  /// Segunda coleção em destaque (card no mega menu).
+  featuredCollection2Id String?     @db.Uuid @map("featured_collection_2_id")
+  featuredCollection2   Collection? @relation("NavFeatured2", fields: [featuredCollection2Id], references: [id], onDelete: SetNull)
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt      @map("updated_at")
+
+  @@map("nav_items")
+}
+
+/// Produto simples do catálogo.
+model Product {
+  id             String        @id @default(uuid()) @db.Uuid
+  name           String
+  slug           String
+  sku            String
+  description    String
+  /// Preço de venda atual.
+  price          Decimal       @db.Decimal(10, 2)
+  /// Preço original (riscado) para exibir desconto. Nulo = sem promoção.
+  compareAtPrice Decimal?      @map("compare_at_price") @db.Decimal(10, 2)
+  status         ProductStatus @default(DRAFT)
+  brand          String?
+  /// Tags para filtros e busca (array PostgreSQL).
+  tags           String[]      @default([])
+
+  fabric           String?
+  careInstructions String? @map("care_instructions")
+  technicalInfo    String? @map("technical_info")
+
+  /// Peso da peça em **gramas** — usado no cálculo de frete.
+  weightGrams      Int?    @map("weight_grams")
+  /// Dimensões da embalagem em **centímetros**. Os três são obrigatórios em
+  /// conjunto para o cálculo de frete; ausência de qualquer um desabilita.
+  widthCm          Int?    @map("width_cm")
+  heightCm         Int?    @map("height_cm")
+  lengthCm         Int?    @map("length_cm")
+
+  categoryId String   @map("category_id") @db.Uuid
+  category   Category @relation(fields: [categoryId], references: [id])
+
+  images         ProductImage[]
+  sizes          ProductSize[]
+  colors         ProductColor[]
+  composition    ProductComposition[]
+  collections    Collection[]
+  orderItems     OrderItem[]
+  kitItems       KitItem[]
+  wishlistItems  WishlistItem[]
+  stockAlerts    StockAlert[]
+  stockMovements StockMovement[]
+  reviews        Review[]
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@unique([slug])
+  @@unique([sku])
+  @@map("products")
+}
+
+model ProductImage {
+  id        String  @id @default(uuid()) @db.Uuid
+  productId String  @map("product_id") @db.Uuid
+  product   Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+  url       String
+  alt       String?
+  position  Int     @default(0)
+  isPrimary Boolean @default(false) @map("is_primary")
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@index([productId])
+  @@map("product_images")
+}
+
+model ProductSize {
+  id        String  @id @default(uuid()) @db.Uuid
+  productId String  @map("product_id") @db.Uuid
+  product   Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+  label     String
+  position  Int     @default(0)
+
+  variants ProductVariant[]
+
+  @@unique([productId, label])
+  @@index([productId])
+  @@map("product_sizes")
+}
+
+/// Variação de cor de um produto (nome + código hex opcional).
+model ProductColor {
+  id        String  @id @default(uuid()) @db.Uuid
+  productId String  @map("product_id") @db.Uuid
+  product   Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+  name      String
+  hexCode   String? @map("hex_code")
+  position  Int     @default(0)
+
+  variants ProductVariant[]
+
+  @@index([productId])
+  @@map("product_colors")
+}
+
+/// Variante de estoque por combinação tamanho × cor (SKU real).
+///
+/// O estoque do produto é controlado nesta granularidade: cada par
+/// (tamanho, cor) tem sua própria `quantity` (e `reserved`, reservado para
+/// evolução futura). A baixa na confirmação do pedido ocorre por variante.
+model ProductVariant {
+  id       String       @id @default(uuid()) @db.Uuid
+  sizeId   String       @map("size_id") @db.Uuid
+  size     ProductSize  @relation(fields: [sizeId], references: [id], onDelete: Cascade)
+  colorId  String       @map("color_id") @db.Uuid
+  color    ProductColor @relation(fields: [colorId], references: [id], onDelete: Cascade)
+  quantity Int          @default(0)
+  reserved Int          @default(0)
+
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@unique([sizeId, colorId])
+  @@index([sizeId])
+  @@index([colorId])
+  @@map("product_variants")
+}
+
+model ProductComposition {
+  id         String  @id @default(uuid()) @db.Uuid
+  productId  String  @map("product_id") @db.Uuid
+  product    Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+  material   String
+  percentage Int
+  position   Int     @default(0)
+
+  @@index([productId])
+  @@map("product_compositions")
+}
+
+// -----------------------------------------------------------------------------
+// Kit de produtos ("look" composto por vários produtos)
+// -----------------------------------------------------------------------------
+
+/// Kit = agrupamento de produtos que monta um look completo.
+///
+/// O preço pode ser:
+///   - `priceOverride` definido → usa esse valor como preço de venda;
+///   - `priceOverride` nulo     → soma automática dos preços dos itens.
+/// `compareAtPrice` funciona igual ao dos produtos: preço riscado/original.
+model Kit {
+  id             String        @id @default(uuid()) @db.Uuid
+  name           String
+  slug           String
+  sku            String
+  description    String?
+  /// Sobrepõe o preço calculado. Nulo = usar soma dos produtos.
+  priceOverride  Decimal?      @map("price_override") @db.Decimal(10, 2)
+  /// Preço original (riscado) para exibir desconto.
+  compareAtPrice Decimal?      @map("compare_at_price") @db.Decimal(10, 2)
+  status         ProductStatus @default(DRAFT)
+  brand          String?
+
+  categoryId String?   @map("category_id") @db.Uuid
+  category   Category? @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+
+  images KitImage[]
+  items  KitItem[]
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@unique([slug])
+  @@unique([sku])
+  @@map("kits")
+}
+
+model KitImage {
+  id        String  @id @default(uuid()) @db.Uuid
+  kitId     String  @map("kit_id") @db.Uuid
+  kit       Kit     @relation(fields: [kitId], references: [id], onDelete: Cascade)
+  url       String
+  alt       String?
+  position  Int     @default(0)
+  isPrimary Boolean @default(false) @map("is_primary")
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@index([kitId])
+  @@map("kit_images")
+}
+
+/// Produto pertencente a um kit, com quantidade.
+model KitItem {
+  id        String  @id @default(uuid()) @db.Uuid
+  kitId     String  @map("kit_id") @db.Uuid
+  kit       Kit     @relation(fields: [kitId], references: [id], onDelete: Cascade)
+  productId String  @map("product_id") @db.Uuid
+  product   Product @relation(fields: [productId], references: [id])
+  quantity  Int     @default(1)
+  position  Int     @default(0)
+
+  @@unique([kitId, productId])
+  @@index([kitId])
+  @@map("kit_items")
+}
+
+// -----------------------------------------------------------------------------
+// Pedidos
+// -----------------------------------------------------------------------------
+
+model Order {
+  id           String      @id @default(uuid()) @db.Uuid
+  customerId   String?     @map("customer_id") @db.Uuid
+  customer     User?       @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  status       OrderStatus @default(PENDING_WHATSAPP)
+  /// Subtotal (sem desconto) — útil para relatórios. Nulo em pedidos antigos.
+  subtotal     Decimal?    @db.Decimal(10, 2)
+  /// Valor do cupom aplicado, abatido de `subtotal` para chegar a `total`.
+  discount     Decimal?    @db.Decimal(10, 2)
+  /// Total efetivamente cobrado.
+  total        Decimal     @db.Decimal(10, 2)
+  notes        String?
+  trackingCode String?     @map("tracking_code")
+
+  couponId String? @map("coupon_id") @db.Uuid
+  coupon   Coupon? @relation(fields: [couponId], references: [id], onDelete: SetNull)
+
+  /// Snapshot do frete escolhido pelo cliente na hora do pedido.
+  shippingCep      String?  @map("shipping_cep")
+  shippingCarrier  String?  @map("shipping_carrier")
+  shippingService  String?  @map("shipping_service")
+  shippingPrice    Decimal? @map("shipping_price") @db.Decimal(10, 2)
+  shippingDeadline Int?     @map("shipping_deadline_days")
+  /// Endereço completo do destinatário, em JSON livre (rua, número, bairro…).
+  shippingAddress  Json?    @map("shipping_address")
+
+  /// Atribuição UTM da sessão que originou o pedido (snapshot).
+  utmSource   String? @map("utm_source")
+  utmMedium   String? @map("utm_medium")
+  utmCampaign String? @map("utm_campaign")
+  utmContent  String? @map("utm_content")
+  utmTerm     String? @map("utm_term")
+
+  items OrderItem[]
+
+  stockMovements StockMovement[]
+  trackingEvents OrderTrackingEvent[]
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@index([customerId])
+  @@index([status])
+  @@index([createdAt])
+  @@map("orders")
+}
+
+model OrderItem {
+  id          String  @id @default(uuid()) @db.Uuid
+  orderId     String  @map("order_id") @db.Uuid
+  order       Order   @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  productId   String  @map("product_id") @db.Uuid
+  product     Product @relation(fields: [productId], references: [id])
+  productName String  @map("product_name")
+  sizeLabel   String  @map("size_label")
+  /// Nome da cor escolhida (snapshot). Usado para a baixa de estoque por variante.
+  colorName   String? @map("color_name")
+  quantity    Int
+  unitPrice   Decimal @map("unit_price") @db.Decimal(10, 2)
+
+  @@index([orderId])
+  @@map("order_items")
+}
+
+// -----------------------------------------------------------------------------
+// Conteúdo institucional
+// -----------------------------------------------------------------------------
+
+/// Destaque da home (banner).
+model Banner {
+  id             String  @id @default(uuid()) @db.Uuid
+  title          String?
+  subtitle       String?
+  imageUrl       String  @map("image_url")
+  tabletImageUrl String? @map("tablet_image_url")
+  mobileImageUrl String? @map("mobile_image_url")
+  linkUrl        String? @map("link_url")
+  position       Int     @default(0)
+  isActive       Boolean @default(true) @map("is_active")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@map("banners")
+}
+
+/// Marca cadastrada no CMS (lookup editável).
+model Brand {
+  id          String   @id @default(uuid()) @db.Uuid
+  name        String
+  description String?
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  @@unique([name])
+  @@map("brands")
+}
+
+/// Tipo de tecido (lookup editável no CMS).
+model Fabric {
+  id          String   @id @default(uuid()) @db.Uuid
+  name        String
+  description String?
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  @@unique([name])
+  @@map("fabrics")
+}
+
+model Setting {
+  id    String @id @default(uuid()) @db.Uuid
+  key   String
+  value Json
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@unique([key])
+  @@map("settings")
+}
+
+// -----------------------------------------------------------------------------
+// Funcionalidades comerciais avançadas
+// -----------------------------------------------------------------------------
+
+/// Cupom de desconto aplicável no carrinho.
+model Coupon {
+  id            String       @id @default(uuid()) @db.Uuid
+  code          String
+  description   String?
+  type          CouponType
+  value         Decimal      @db.Decimal(10, 2)
+  minOrderTotal Decimal?     @map("min_order_total") @db.Decimal(10, 2)
+  maxUses       Int?         @map("max_uses")
+  usedCount     Int          @default(0) @map("used_count")
+  expiresAt     DateTime?    @map("expires_at")
+  status        CouponStatus @default(ACTIVE)
+
+  orders Order[]
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@unique([code])
+  @@map("coupons")
+}
+
+/// Produto favoritado por um cliente.
+model WishlistItem {
+  id         String   @id @default(uuid()) @db.Uuid
+  customerId String   @map("customer_id") @db.Uuid
+  customer   User     @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  productId  String   @map("product_id") @db.Uuid
+  product    Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  @@unique([customerId, productId])
+  @@index([customerId])
+  @@map("wishlist_items")
+}
+
+/// Aviso de reposição de estoque por e-mail.
+model StockAlert {
+  id         String    @id @default(uuid()) @db.Uuid
+  email      String
+  productId  String    @map("product_id") @db.Uuid
+  product    Product   @relation(fields: [productId], references: [id], onDelete: Cascade)
+  sizeLabel  String    @map("size_label")
+  colorName  String?   @map("color_name")
+  notifiedAt DateTime? @map("notified_at")
+  createdAt  DateTime  @default(now()) @map("created_at")
+
+  @@index([productId])
+  @@map("stock_alerts")
+}
+
+/// Movimentação de estoque registrada para auditoria.
+model StockMovement {
+  id        String            @id @default(uuid()) @db.Uuid
+  productId String            @map("product_id") @db.Uuid
+  product   Product           @relation(fields: [productId], references: [id], onDelete: Cascade)
+  sizeLabel String            @map("size_label")
+  colorName String?           @map("color_name")
+  kind      StockMovementKind
+  delta     Int
+  reason    String?
+  orderId   String?           @map("order_id") @db.Uuid
+  order     Order?            @relation(fields: [orderId], references: [id], onDelete: SetNull)
+  authorId  String?           @map("author_id") @db.Uuid
+  author    User?             @relation("StockMovementAuthor", fields: [authorId], references: [id], onDelete: SetNull)
+  createdAt DateTime          @default(now()) @map("created_at")
+
+  @@index([productId])
+  @@index([orderId])
+  @@index([createdAt])
+  @@map("stock_movements")
+}
+
+/// Avaliação (review) de um produto por um cliente.
+model Review {
+  id         String       @id @default(uuid()) @db.Uuid
+  productId  String       @map("product_id") @db.Uuid
+  product    Product      @relation(fields: [productId], references: [id], onDelete: Cascade)
+  customerId String?      @map("customer_id") @db.Uuid
+  customer   User?        @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  authorName String       @map("author_name")
+  rating     Int
+  body       String
+  status     ReviewStatus @default(PENDING)
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@index([productId])
+  @@index([status])
+  @@map("reviews")
+}
+
+/// Evento da linha do tempo de rastreio de um pedido.
+model OrderTrackingEvent {
+  id          String   @id @default(uuid()) @db.Uuid
+  orderId     String   @map("order_id") @db.Uuid
+  order       Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  status      String
+  description String?
+  location    String?
+  /// Marca o evento principal (mudança de status) versus eventos auxiliares.
+  isPrimary   Boolean  @default(false) @map("is_primary")
+  authorId    String?  @map("author_id") @db.Uuid
+  author      User?    @relation("TrackingEventAuthor", fields: [authorId], references: [id], onDelete: SetNull)
+  occurredAt  DateTime @default(now()) @map("occurred_at")
+
+  @@index([orderId])
+  @@map("order_tracking_events")
+}
+
+/// Endereço cadastrado por um cliente, reusável no carrinho.
+model Address {
+  id         String  @id @default(uuid()) @db.Uuid
+  customerId String  @map("customer_id") @db.Uuid
+  customer   User    @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  label      String?
+  recipient  String
+  zip        String
+  street     String
+  number     String
+  complement String?
+  neighborhood String
+  city       String
+  state      String
+  isDefault  Boolean @default(false) @map("is_default")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@index([customerId])
+  @@map("addresses")
+}
+
+/// Token de recuperação de senha por e-mail.
+model PasswordResetToken {
+  id         String    @id @default(uuid()) @db.Uuid
+  userId     String    @map("user_id") @db.Uuid
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash  String    @map("token_hash")
+  expiresAt  DateTime  @map("expires_at")
+  consumedAt DateTime? @map("consumed_at")
+  createdAt  DateTime  @default(now()) @map("created_at")
+
+  @@index([userId])
+  @@map("password_reset_tokens")
+}
+
+/// Coluna do rodapé onde a página publicada é listada na vitrine.
+enum PageFooterGroup {
+  INSTITUTIONAL
+  HELP
+  CONTACT
+  ABOUT
+}
+
+/// Página institucional editável no CMS (Sobre, Trocas, Política…).
+model Page {
+  id          String  @id @default(uuid()) @db.Uuid
+  slug        String
+  title       String
+  /// Conteúdo em Markdown (renderizado no front por uma lib leve).
+  content     String
+  isPublished Boolean @default(false) @map("is_published")
+  /// Posição no menu (rodapé).
+  position    Int     @default(0)
+  /// Coluna do rodapé que agrupa a página na vitrine.
+  footerGroup PageFooterGroup @default(INSTITUTIONAL) @map("footer_group")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@unique([slug])
+  @@map("pages")
+}
+
+/// Entrada de FAQ editável.
+model FaqItem {
+  id        String   @id @default(uuid()) @db.Uuid
+  question  String
+  answer    String
+  category  String?
+  position  Int      @default(0)
+  isActive  Boolean  @default(true) @map("is_active")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@map("faq_items")
+}
+
+/// Registro de auditoria de uma ação administrativa.
+model AuditLog {
+  id        String   @id @default(uuid()) @db.Uuid
+  authorId  String?  @map("author_id") @db.Uuid
+  author    User?    @relation(fields: [authorId], references: [id], onDelete: SetNull)
+  action    String
+  entity    String?
+  entityId  String?  @map("entity_id")
+  /// Resumo do payload da requisição/resposta, com chaves sensíveis removidas.
+  data      Json?
+  ip        String?
+  userAgent String?  @map("user_agent")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@index([authorId])
+  @@index([entity, entityId])
+  @@index([createdAt])
+  @@map("audit_logs")
+}
+
+/// Inscrição em newsletter.
+model NewsletterSubscriber {
+  id             String    @id @default(uuid()) @db.Uuid
+  email          String
+  name           String?
+  source         String?
+  isActive       Boolean   @default(true) @map("is_active")
+  subscribedAt   DateTime  @default(now()) @map("subscribed_at")
+  unsubscribedAt DateTime? @map("unsubscribed_at")
+
+  @@unique([email])
+  @@map("newsletter_subscribers")
+}
+
+/// Eventos que disparam {@link OutboundWebhook}s.
+enum OutboundWebhookEvent {
+  order_created
+  order_confirmed
+  order_cancelled
+  order_status_changed
+  review_pending
+  stock_low
+}
+
+/// Webhook de saída configurado pelo admin para integração com sistemas externos.
+model OutboundWebhook {
+  id        String                 @id @default(uuid()) @db.Uuid
+  label     String
+  url       String
+  event     OutboundWebhookEvent
+  /// Segredo compartilhado para assinar o payload (HMAC SHA-256).
+  secret    String
+  isActive  Boolean                @default(true) @map("is_active")
+  createdAt DateTime               @default(now()) @map("created_at")
+  updatedAt DateTime               @updatedAt @map("updated_at")
+
+  @@index([event, isActive])
+  @@map("outbound_webhooks")
+}
+
+/// Registro de busca na vitrine.
+model SearchQuery {
+  id          String   @id @default(uuid()) @db.Uuid
+  term        String
+  resultCount Int      @map("result_count")
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  @@index([createdAt])
+  @@map("search_queries")
+}
+
+/// Nota livre anexada a um cliente pelo time interno (CRM leve).
+model CustomerNote {
+  id         String   @id @default(uuid()) @db.Uuid
+  customerId String   @map("customer_id") @db.Uuid
+  customer   User     @relation("CustomerNotes", fields: [customerId], references: [id], onDelete: Cascade)
+  authorId   String?  @map("author_id") @db.Uuid
+  author     User?    @relation("NoteAuthor", fields: [authorId], references: [id], onDelete: SetNull)
+  body       String
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  @@index([customerId])
+  @@map("customer_notes")
+}

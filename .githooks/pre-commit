@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+#
+# Runs Prettier + ESLint/next-lint over the staged files of whichever app
+# (backend/, frontend/) they belong to, before every commit — the same
+# checks the `lint` job in .github/workflows/ci.yml runs, scoped to just
+# what changed.
+#
+# It lints exactly what is in the index: the index is exported to a temporary
+# directory, dependencies for the touched app(s) are installed there, and
+# only the indexed files are checked. An error fails the commit; the full job
+# in .githooks/pre-push is what enforces the CI checks end to end.
+#
+# Enabled once per clone with: git config core.hooksPath .githooks
+set -euo pipefail
+
+REPO="$(git rev-parse --show-toplevel)"
+
+check_app() {
+  local app="$1"
+  shift
+  local files=("$@")
+  [[ ${#files[@]} -eq 0 ]] && return 0
+
+  echo "▶ pre-commit: ${app} (${#files[@]} file(s))"
+  (
+    cd "$REPO/$app"
+    pnpm install --frozen-lockfile >/tmp/pnpm-install-"$app".log 2>&1 \
+      || { cat /tmp/pnpm-install-"$app".log; exit 1; }
+
+    local rel=()
+    for f in "${files[@]}"; do
+      rel+=("${f#"$app"/}")
+    done
+
+    if [[ "$app" == "backend" ]]; then
+      npx eslint "${rel[@]}"
+    else
+      npx next lint
+    fi
+    npx prettier --single-quote --check "${rel[@]}"
+  )
+}
+
+mapfile -t BACKEND_FILES < <(git -C "$REPO" diff --cached --name-only --diff-filter=ACMR -- 'backend/src/*.ts' 'backend/test/*.ts')
+mapfile -t FRONTEND_FILES < <(git -C "$REPO" diff --cached --name-only --diff-filter=ACMR -- 'frontend/src/*.ts' 'frontend/src/*.tsx' 'frontend/src/*.css')
+
+check_app backend "${BACKEND_FILES[@]}"
+check_app frontend "${FRONTEND_FILES[@]}"

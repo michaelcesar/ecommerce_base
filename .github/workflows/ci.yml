@@ -1,0 +1,197 @@
+name: CI
+
+# Six independent jobs on every push and pull request to main: lint
+# (ESLint/next lint + Prettier, backend and frontend), typecheck (tsc
+# --noEmit, backend and frontend), test (Jest + Vitest, backend against a
+# real Postgres), docker (builds the production images, no push — just
+# confirms both Dockerfiles still build), audit (pnpm audit) and secrets
+# (scans the tracked tree for committed credentials).
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NODE_VERSION: '20'
+
+jobs:
+  lint:
+    name: Lint (ESLint/next lint + Prettier)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      matrix:
+        app: [backend, frontend]
+    defaults:
+      run:
+        working-directory: ${{ matrix.app }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+          cache-dependency-path: ${{ matrix.app }}/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - name: ESLint (backend)
+        if: matrix.app == 'backend'
+        run: npx eslint "{src,test}/**/*.ts"
+      - name: next lint (frontend)
+        if: matrix.app == 'frontend'
+        run: npx next lint
+      - name: Prettier check
+        run: npx prettier --single-quote --check "src/**/*.{ts,tsx,css}"
+
+  typecheck:
+    name: Type check (tsc)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      matrix:
+        app: [backend, frontend]
+    defaults:
+      run:
+        working-directory: ${{ matrix.app }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+          cache-dependency-path: ${{ matrix.app }}/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: npx tsc --noEmit
+
+  test:
+    name: Unit tests (Jest/Vitest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: ecommerce
+          POSTGRES_PASSWORD: ecommerce
+          POSTGRES_DB: ecommerce_base_ci
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+          cache-dependency-path: backend/pnpm-lock.yaml
+
+      - name: Backend — install, migrate, test
+        working-directory: backend
+        env:
+          DATABASE_URL: postgresql://ecommerce:ecommerce@localhost:5432/ecommerce_base_ci
+          JWT_ACCESS_SECRET: ci-secret-access-1234567890
+          JWT_REFRESH_SECRET: ci-secret-refresh-1234567890
+          MINIO_ACCESS_KEY: minio-ci
+          MINIO_SECRET_KEY: minio-ci-secret
+          MINIO_PUBLIC_URL: http://localhost:9000
+        run: |
+          pnpm install --frozen-lockfile
+          npx prisma generate
+          npx prisma migrate deploy
+          pnpm test
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+
+      - name: Frontend — install, test
+        working-directory: frontend
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm test
+
+  docker:
+    name: Docker build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      matrix:
+        include:
+          - app: backend
+            image: ecommerce-base-api
+          - app: frontend
+            image: ecommerce-base-web
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup Docker Buildx
+        uses: docker/setup-buildx-action@v3
+      - name: Build image (no push)
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.app }}
+          push: false
+          tags: ${{ matrix.image }}:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  audit:
+    name: Dependency vulnerabilities
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      matrix:
+        app: [backend, frontend]
+    defaults:
+      run:
+        working-directory: ${{ matrix.app }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+          cache-dependency-path: ${{ matrix.app }}/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm audit --audit-level=high
+
+  secrets:
+    name: Committed secrets
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # Fails the PR if a private key, service account or real .env comes back
+      # into the repository. The .gitignore is the first line of defence; this
+      # is the second, for the case where someone forces the add.
+      - name: Scan the tree for credentials
+        run: |
+          if git ls-files | grep -E '(^secure/|\.pem$|\.p12$|\.pfx$|\.jks$|\.keystore$|\.key$|-service-account\.json$|service-account.*\.json$|credentials.*\.json$|gcp-key.*\.json$|client_secret.*\.json$|(^|/)\.env(\.local|\.production|\.development|\.staging)?$)'; then
+            echo "::error::Credential file is committed — remove it and use an environment variable."
+            exit 1
+          fi
+          if git grep -nE '"type": *"service_account"' -- '*.json'; then
+            echo "::error::Service account JSON is committed."
+            exit 1
+          fi
+          echo "No committed credentials."

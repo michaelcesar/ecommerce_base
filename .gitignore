@@ -1,0 +1,77 @@
+# Dependências
+node_modules/
+.pnp
+.pnp.js
+
+# Builds
+dist/
+.next/
+out/
+build/
+
+# Ambiente
+.env
+.env.local
+.env.*.local
+!.env.example
+
+# Prisma
+backend/prisma/*.db
+
+# Logs
+*.log
+npm-debug.log*
+pnpm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Cobertura de testes
+coverage/
+
+# Editores / SO
+.DS_Store
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.swp
+
+# Docker / volumes locais
+infra/volumes/
+
+# Documentação é local: só o README.md (inglês) é versionado. Os documentos do
+# projeto (CLAUDE, AGENTS, CONSTRAINTS, MEMORY, PROJECT_JOURNAL, TASK_PLAN,
+# SCRATCHPAD e os pares .pt.md) e a pasta docs/ ficam em disco e nunca chegam
+# ao repositório. Mesmo tratamento do juscia/toca aê/plannuscrm.
+*.md
+!README.md
+/docs/
+
+# Regras/config de assistente de IA: local, como a documentação acima.
+# Não ignorar .github/ inteiro — o repo tem workflows reais em .github/workflows/.
+.claude/
+.cursor/
+.context/
+/context/
+.github/copilot-instructions.md
+
+# Primeira linha de defesa, antes de qualquer scan de credencial do CI: chave
+# privada, service account e client secret nunca são versionados. A credencial
+# entra por variável de ambiente; em produção, prefira um secret manager.
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+*-service-account.json
+*service-account*.json
+credentials*.json
+gcp-key*.json
+client_secret*.json
+secure/
+
+# Build cache
+*.tsbuildinfo
+
+# Lockfile duplicado (pnpm é o gerenciador oficial do projeto)
+package-lock.json
